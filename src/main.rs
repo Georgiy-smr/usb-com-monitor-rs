@@ -25,12 +25,12 @@ fn run() -> Result<(), Box<dyn Error>> {
             let mut watch = watch?;
             watch.check()?;
             eprintln!("{} -> {interface}, USB address {address}", port.to_string_lossy());
-            session::run(program, interface.as_ref(), None, address, Some(watch))
+            session::run_console(program, interface.as_ref(), None, address, Some(watch), print_event)
         }
         [path, bus, address] => read_capture(path, number(bus)?, number(address)?),
         #[cfg(windows)]
         [mode, program, interface, bus, address] if mode == "live" => {
-            session::run(program, interface, Some(number(bus)?), number(address)?, None)
+            session::run_console(program, interface, Some(number(bus)?), number(address)?, None, print_event)
         }
         _ => Err("Usage: usb-com-monitor-rs <capture.pcapng|-> <usb-bus> <usb-address>\n\
                   Use - to read a USBPcap .pcap stream from standard input.\n\
@@ -38,6 +38,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                   Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <USBPcap interface> <usb-bus> <usb-address>"
             .into()),
     }
+}
+
+#[cfg(windows)]
+fn print_event(event: capture::Event) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    write_event(&mut output, event)?;
+    output.flush()
 }
 
 fn number(value: &OsStr) -> Result<u16, Box<dyn Error>> {
