@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{capture, write_event};
+use crate::{capture, port::PortWatch, write_event};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -39,6 +39,7 @@ pub fn run(
     interface: &OsStr,
     bus: Option<u16>,
     address: u16,
+    mut port: Option<PortWatch>,
 ) -> Result<(), Box<dyn Error>> {
     if !(1..=127).contains(&address) {
         return Err("USB device address must be between 1 and 127".into());
@@ -64,10 +65,10 @@ pub fn run(
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|error| io::Error::other(format!("Could not start {program:?}: {error}")))?;
-    let result = monitor(&mut child, bus, address, &STOPPING);
-    // Reap the capture process even when decoding or console output fails.
-    let cleanup = stop(&mut child);
-    result.and(cleanup).map_err(Into::into)
+    monitor(&mut child, bus, address, &STOPPING, || {
+        port.as_mut().map_or(Ok(()), PortWatch::check)
+    })?;
+    Ok(())
 }
 
 fn monitor(
@@ -75,6 +76,19 @@ fn monitor(
     bus: Option<u16>,
     address: u16,
     stopping: &AtomicBool,
+    check_port: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let result = read_and_wait(child, bus, address, stopping, check_port);
+    // Reap USBPcap even when port monitoring, decoding, or output fails.
+    result.and(stop(child))
+}
+
+fn read_and_wait(
+    child: &mut Child,
+    bus: Option<u16>,
+    address: u16,
+    stopping: &AtomicBool,
+    mut check_port: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     let stdout = child
         .stdout
@@ -95,15 +109,17 @@ fn monitor(
     })?;
 
     while !reader.is_finished() && !stopping.load(Ordering::Relaxed) {
+        check_port()?;
         thread::sleep(POLL_INTERVAL);
     }
     if stopping.load(Ordering::Relaxed) {
-        return stop(child);
+        return Ok(());
     }
     let received_capture = reader
         .join()
         .map_err(|_| io::Error::other("Capture reader failed"))??;
     while !stopping.load(Ordering::Relaxed) {
+        check_port()?;
         if let Some(status) = child.try_wait()? {
             return match (received_capture, status.success()) {
                 (_, false) => Err(io::Error::other(format!(
@@ -117,7 +133,7 @@ fn monitor(
         }
         thread::sleep(POLL_INTERVAL);
     }
-    stop(child)
+    Ok(())
 }
 
 fn stop(child: &mut Child) -> io::Result<()> {
@@ -143,27 +159,48 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let error = monitor(&mut child, Some(1), 2, &AtomicBool::new(false)).unwrap_err();
+        let error =
+            monitor(&mut child, Some(1), 2, &AtomicBool::new(false), || Ok(())).unwrap_err();
         assert!(error.to_string().contains("USBPcapCMD exited"));
         assert_eq!(child.try_wait().unwrap().unwrap().code(), Some(5));
     }
 
     #[test]
     fn stop_reaps_capture_process_while_reader_is_waiting() {
-        let mut child = Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
-            .stdout(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .unwrap();
+        let mut child = idle_child();
         thread::scope(|scope| {
             scope.spawn(|| {
                 thread::sleep(POLL_INTERVAL);
                 assert_eq!(on_console_event(CTRL_C_EVENT), 1);
             });
-            monitor(&mut child, Some(1), 2, &STOPPING).unwrap();
+            monitor(&mut child, Some(1), 2, &STOPPING, || Ok(())).unwrap();
         });
         STOPPING.store(false, Ordering::Relaxed);
         assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn port_loss_reaps_capture_process_while_reader_is_waiting() {
+        let mut child = idle_child();
+        let mut was_present = false;
+        let error = monitor(&mut child, None, 2, &AtomicBool::new(false), || {
+            if std::mem::replace(&mut was_present, true) {
+                Err(io::Error::other("COM3 disconnected. Capture stopped."))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "COM3 disconnected. Capture stopped.");
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    fn idle_child() -> Child {
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .stdout(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap()
     }
 }
