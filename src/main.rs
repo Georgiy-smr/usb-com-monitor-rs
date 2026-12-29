@@ -9,6 +9,8 @@ use std::{
 
 mod capture;
 #[cfg(windows)]
+mod port;
+#[cfg(windows)]
 mod session;
 #[cfg(windows)]
 mod usbpcap;
@@ -18,14 +20,17 @@ fn run() -> Result<(), Box<dyn Error>> {
     match args.as_slice() {
         #[cfg(windows)]
         [mode, program, port] if mode == "live" => {
+            let watch = port::PortWatch::new(port);
             let (interface, address) = usbpcap::locate(program, port)?;
+            let mut watch = watch?;
+            watch.check()?;
             eprintln!("{} -> {interface}, USB address {address}", port.to_string_lossy());
-            session::run(program, interface.as_ref(), None, address)
+            session::run(program, interface.as_ref(), None, address, Some(watch))
         }
         [path, bus, address] => read_capture(path, number(bus)?, number(address)?),
         #[cfg(windows)]
         [mode, program, interface, bus, address] if mode == "live" => {
-            session::run(program, interface, Some(number(bus)?), number(address)?)
+            session::run(program, interface, Some(number(bus)?), number(address)?, None)
         }
         _ => Err("Usage: usb-com-monitor-rs <capture.pcapng|-> <usb-bus> <usb-address>\n\
                   Use - to read a USBPcap .pcap stream from standard input.\n\
