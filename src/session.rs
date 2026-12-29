@@ -1,15 +1,19 @@
 use std::{
     error::Error,
     ffi::OsStr,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader},
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
-    thread,
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
-use crate::{capture, port::PortWatch, write_event};
+use crate::{
+    capture::{self, Event},
+    port::PortWatch,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -34,23 +38,94 @@ extern "system" fn on_console_event(event: u32) -> i32 {
     1
 }
 
-pub fn run(
+pub struct CaptureSession {
+    stop: SyncSender<()>,
+    worker: JoinHandle<io::Result<()>>,
+}
+
+impl CaptureSession {
+    /// The event consumer runs on the reader thread and must return promptly.
+    pub fn start(
+        program: &OsStr,
+        interface: &OsStr,
+        bus: Option<u16>,
+        address: u16,
+        port: Option<PortWatch>,
+        emit: impl FnMut(Event) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        let (stop, cancellation) = mpsc::sync_channel(1);
+        let (program, interface) = (program.to_owned(), interface.to_owned());
+        let worker = thread::Builder::new().spawn(move || {
+            run(
+                &program,
+                &interface,
+                bus,
+                address,
+                port,
+                &cancellation,
+                emit,
+            )
+        })?;
+        Ok(Self { stop, worker })
+    }
+
+    pub fn request_stop(&self) {
+        let _ = self.stop.try_send(());
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.worker.is_finished()
+    }
+
+    pub fn wait(self) -> io::Result<()> {
+        self.worker
+            .join()
+            .map_err(|_| io::Error::other("Capture session panicked"))?
+    }
+}
+
+pub fn run_console(
+    program: &OsStr,
+    interface: &OsStr,
+    bus: Option<u16>,
+    address: u16,
+    port: Option<PortWatch>,
+    emit: impl FnMut(Event) -> io::Result<()> + Send + 'static,
+) -> Result<(), Box<dyn Error>> {
+    // SAFETY: The handler has the Win32 ABI and only writes to a static atomic.
+    if unsafe { SetConsoleCtrlHandler(on_console_event, 1) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let session = CaptureSession::start(program, interface, bus, address, port, emit)?;
+    while !session.is_finished() {
+        if STOPPING.load(Ordering::Relaxed) {
+            session.request_stop();
+            break;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    Ok(session.wait()?)
+}
+
+fn run(
     program: &OsStr,
     interface: &OsStr,
     bus: Option<u16>,
     address: u16,
     mut port: Option<PortWatch>,
-) -> Result<(), Box<dyn Error>> {
+    cancellation: &Receiver<()>,
+    emit: impl FnMut(Event) -> io::Result<()> + Send,
+) -> io::Result<()> {
     if !(1..=127).contains(&address) {
-        return Err("USB device address must be between 1 and 127".into());
+        return Err(io::Error::other(
+            "USB device address must be between 1 and 127",
+        ));
     }
     // SAFETY: This query takes no pointers. Elevation keeps USBPcapCMD in one process.
     if unsafe { IsUserAnAdmin() } == 0 {
-        return Err("Live capture requires an administrator Command Prompt".into());
-    }
-    // SAFETY: The handler has the Win32 ABI and only writes to a static atomic.
-    if unsafe { SetConsoleCtrlHandler(on_console_event, 1) } == 0 {
-        return Err(io::Error::last_os_error().into());
+        return Err(io::Error::other(
+            "Live capture requires an administrator Command Prompt",
+        ));
     }
 
     let mut child = Command::new(program)
@@ -65,60 +140,57 @@ pub fn run(
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|error| io::Error::other(format!("Could not start {program:?}: {error}")))?;
-    monitor(&mut child, bus, address, &STOPPING, || {
+    monitor(&mut child, bus, address, cancellation, emit, || {
         port.as_mut().map_or(Ok(()), PortWatch::check)
-    })?;
-    Ok(())
+    })
 }
 
 fn monitor(
     child: &mut Child,
     bus: Option<u16>,
     address: u16,
-    stopping: &AtomicBool,
+    cancellation: &Receiver<()>,
+    emit: impl FnMut(Event) -> io::Result<()> + Send,
     check_port: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
-    let result = read_and_wait(child, bus, address, stopping, check_port);
-    // Reap USBPcap even when port monitoring, decoding, or output fails.
-    result.and(stop(child))
+    thread::scope(|scope| {
+        let result = read_and_wait(scope, child, bus, address, cancellation, emit, check_port);
+        // Close the capture pipe before the scope joins the reader on early exit.
+        result.and(stop(child))
+    })
 }
 
-fn read_and_wait(
+fn read_and_wait<'scope>(
+    scope: &'scope thread::Scope<'scope, '_>,
     child: &mut Child,
     bus: Option<u16>,
     address: u16,
-    stopping: &AtomicBool,
+    cancellation: &Receiver<()>,
+    emit: impl FnMut(Event) -> io::Result<()> + Send + 'scope,
     mut check_port: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     let stdout = child
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("Missing capture pipe"))?;
-    let reader = thread::Builder::new().spawn(move || -> io::Result<bool> {
+    let reader = thread::Builder::new().spawn_scoped(scope, move || -> io::Result<bool> {
         let mut input = BufReader::new(stdout);
         if input.fill_buf()?.is_empty() {
             return Ok(false);
         }
-        let mut output = io::stdout().lock();
-        capture::read_live(input, bus, address, |event| {
-            write_event(&mut output, event)?;
-            output.flush()
-        })
-        .map_err(io::Error::other)?;
+        capture::read_live(input, bus, address, emit).map_err(io::Error::other)?;
         Ok(true)
     })?;
-
-    while !reader.is_finished() && !stopping.load(Ordering::Relaxed) {
+    while !reader.is_finished() {
         check_port()?;
-        thread::sleep(POLL_INTERVAL);
-    }
-    if stopping.load(Ordering::Relaxed) {
-        return Ok(());
+        if cancellation.recv_timeout(POLL_INTERVAL) != Err(RecvTimeoutError::Timeout) {
+            return Ok(());
+        }
     }
     let received_capture = reader
         .join()
         .map_err(|_| io::Error::other("Capture reader failed"))??;
-    while !stopping.load(Ordering::Relaxed) {
+    loop {
         check_port()?;
         if let Some(status) = child.try_wait()? {
             return match (received_capture, status.success()) {
@@ -131,9 +203,10 @@ fn read_and_wait(
                 (true, true) => Ok(()),
             };
         }
-        thread::sleep(POLL_INTERVAL);
+        if cancellation.recv_timeout(POLL_INTERVAL) != Err(RecvTimeoutError::Timeout) {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 fn stop(child: &mut Child) -> io::Result<()> {
@@ -159,8 +232,9 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        let (_stop, cancellation) = mpsc::sync_channel(1);
         let error =
-            monitor(&mut child, Some(1), 2, &AtomicBool::new(false), || Ok(())).unwrap_err();
+            monitor(&mut child, Some(1), 2, &cancellation, |_| Ok(()), || Ok(())).unwrap_err();
         assert!(error.to_string().contains("USBPcapCMD exited"));
         assert_eq!(child.try_wait().unwrap().unwrap().code(), Some(5));
     }
@@ -168,29 +242,44 @@ mod tests {
     #[test]
     fn stop_reaps_capture_process_while_reader_is_waiting() {
         let mut child = idle_child();
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                thread::sleep(POLL_INTERVAL);
-                assert_eq!(on_console_event(CTRL_C_EVENT), 1);
-            });
-            monitor(&mut child, Some(1), 2, &STOPPING, || Ok(())).unwrap();
+        let (stop, cancellation) = mpsc::sync_channel(1);
+        let (ready, started) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            let check_port = || {
+                let _ = ready.try_send(());
+                Ok(())
+            };
+            monitor(
+                &mut child,
+                Some(1),
+                2,
+                &cancellation,
+                |_| Ok(()),
+                check_port,
+            )?;
+            assert!(child.try_wait()?.is_some());
+            Ok(())
         });
-        STOPPING.store(false, Ordering::Relaxed);
-        assert!(child.try_wait().unwrap().is_some());
+        let session = CaptureSession { stop, worker };
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        session.request_stop();
+        session.wait().unwrap();
     }
 
     #[test]
     fn port_loss_reaps_capture_process_while_reader_is_waiting() {
         let mut child = idle_child();
         let mut was_present = false;
-        let error = monitor(&mut child, None, 2, &AtomicBool::new(false), || {
+        let (_stop, cancellation) = mpsc::sync_channel(1);
+        let check_port = || {
             if std::mem::replace(&mut was_present, true) {
                 Err(io::Error::other("COM3 disconnected. Capture stopped."))
             } else {
                 Ok(())
             }
-        })
-        .unwrap_err();
+        };
+        let error =
+            monitor(&mut child, None, 2, &cancellation, |_| Ok(()), check_port).unwrap_err();
         assert_eq!(error.to_string(), "COM3 disconnected. Capture stopped.");
         assert!(child.try_wait().unwrap().is_some());
     }
