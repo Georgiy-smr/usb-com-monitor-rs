@@ -30,13 +30,13 @@ pub struct Event {
 }
 
 struct Decoder {
-    bus: u16,
+    bus: Option<u16>,
     address: u16,
     origin: Option<u128>,
 }
 
 impl Decoder {
-    fn new(bus: u16, address: u16) -> Self {
+    fn new(bus: Option<u16>, address: u16) -> Self {
         Self {
             bus,
             address,
@@ -66,7 +66,7 @@ impl Decoder {
 
 pub fn read(recording: &[u8], bus: u16, address: u16) -> Result<Vec<Event>, PcapError> {
     let (mut remaining, mut parser) = PcapNgParser::new(recording)?;
-    let mut decoder = Decoder::new(bus, address);
+    let mut decoder = Decoder::new(Some(bus), address);
     let mut events = Vec::new();
 
     while !remaining.is_empty() {
@@ -106,7 +106,7 @@ pub fn read(recording: &[u8], bus: u16, address: u16) -> Result<Vec<Event>, Pcap
 
 pub fn read_live(
     input: impl io::Read,
-    bus: u16,
+    bus: Option<u16>,
     address: u16,
     mut emit: impl FnMut(Event) -> io::Result<()>,
 ) -> Result<(), PcapError> {
@@ -128,13 +128,13 @@ pub fn read_live(
 
 fn uart_data(
     packet: &[u8],
-    bus: u16,
+    bus: Option<u16>,
     address: u16,
 ) -> Result<Option<(Direction, Vec<u8>)>, PcapError> {
     let truncated = || PcapError::InvalidField("Truncated USBPcap header or payload");
     let header = packet.get(..27).ok_or_else(truncated)?;
     if header[22] != 3
-        || header[17..19] != bus.to_le_bytes()
+        || bus.is_some_and(|bus| header[17..19] != bus.to_le_bytes())
         || header[19..21] != address.to_le_bytes()
     {
         return Ok(None);
@@ -162,4 +162,21 @@ fn uart_data(
             .collect(),
     };
     Ok((!bytes.is_empty()).then_some((direction, bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_from_the_selected_interface_without_a_bus_argument() {
+        let recording = include_bytes!("../tests/fixtures/ft232r-a0.pcap");
+        let mut events = Vec::new();
+        read_live(&recording[..], None, 1, |event| {
+            events.push(event.direction);
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(events.as_slice(), [Direction::Tx, Direction::Rx]));
+    }
 }

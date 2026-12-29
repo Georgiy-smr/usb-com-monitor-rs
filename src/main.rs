@@ -10,17 +10,26 @@ use std::{
 mod capture;
 #[cfg(windows)]
 mod session;
+#[cfg(windows)]
+mod usbpcap;
 
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        #[cfg(windows)]
+        [mode, program, port] if mode == "live" => {
+            let (interface, address) = usbpcap::locate(program, port)?;
+            eprintln!("{} -> {interface}, USB address {address}", port.to_string_lossy());
+            session::run(program, interface.as_ref(), None, address)
+        }
         [path, bus, address] => read_capture(path, number(bus)?, number(address)?),
         #[cfg(windows)]
         [mode, program, interface, bus, address] if mode == "live" => {
-            session::run(program, interface, number(bus)?, number(address)?)
+            session::run(program, interface, Some(number(bus)?), number(address)?)
         }
         _ => Err("Usage: usb-com-monitor-rs <capture.pcapng|-> <usb-bus> <usb-address>\n\
                   Use - to read a USBPcap .pcap stream from standard input.\n\
+                  Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <COM-port>\n\
                   Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <USBPcap interface> <usb-bus> <usb-address>"
             .into()),
     }
@@ -36,7 +45,7 @@ fn number(value: &OsStr) -> Result<u16, Box<dyn Error>> {
 fn read_capture(path: &OsStr, bus: u16, address: u16) -> Result<(), Box<dyn Error>> {
     let mut output = io::stdout().lock();
     if path == "-" {
-        capture::read_live(io::stdin().lock(), bus, address, |event| {
+        capture::read_live(io::stdin().lock(), Some(bus), address, |event| {
             write_event(&mut output, event)?;
             output.flush()
         })?;

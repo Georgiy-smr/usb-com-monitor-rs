@@ -1,0 +1,142 @@
+use std::{ffi::OsStr, io, os::windows::process::CommandExt, process::Command};
+
+use crate::session::CREATE_NO_WINDOW;
+
+pub fn locate(program: &OsStr, port: &OsStr) -> io::Result<(String, u16)> {
+    let port = port.to_string_lossy().to_ascii_uppercase();
+    if !port.strip_prefix("COM").is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return Err(io::Error::other("Expected a COM port name such as COM3"));
+    }
+
+    let listing = extcap(program, &["--extcap-interfaces"])?;
+    let mut configs = Vec::new();
+    for line in listing
+        .lines()
+        .filter(|line| line.starts_with("interface "))
+    {
+        let Some(interface) = field(line, "value") else {
+            continue;
+        };
+        let config = extcap(
+            program,
+            &["--extcap-interface", interface, "--extcap-config"],
+        )?;
+        configs.push((interface, config));
+    }
+    if configs.is_empty() {
+        return Err(io::Error::other(
+            "USBPcapCMD did not list any capture interfaces",
+        ));
+    }
+    select(&port, &configs)
+}
+
+fn extcap(program: &OsStr, args: &[&str]) -> io::Result<String> {
+    let output = Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "USBPcapCMD {args:?} failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn select(port: &str, configs: &[(&str, String)]) -> io::Result<(String, u16)> {
+    let mut found = None;
+    for (interface, config) in configs {
+        let rows = config
+            .lines()
+            .filter(|line| line.starts_with("value {arg=99}"));
+        for line in rows.clone() {
+            let label = field(line, "display").unwrap_or_default().trim_end();
+            let name = label
+                .strip_suffix(')')
+                .and_then(|label| label.rsplit_once('('));
+            if !name.is_some_and(|(_, name)| name.eq_ignore_ascii_case(port)) {
+                continue;
+            }
+            // USBPcap gives selectable devices their address as the ID and uses
+            // <address>_<node> for Windows child devices such as a COM port.
+            let id = field(line, "value").unwrap_or_default();
+            let address = id.split('_').next().unwrap_or_default();
+            let selectable = rows.clone().any(|row| {
+                field(row, "value") == Some(address) && field(row, "enabled") == Some("true")
+            });
+            let usb_address = address
+                .parse::<u16>()
+                .ok()
+                .filter(|value| (1..=127).contains(value));
+            let Some(usb_address) = usb_address.filter(|_| selectable) else {
+                return Err(io::Error::other(format!(
+                    "{port} has no selectable USB address on {interface}"
+                )));
+            };
+            if found
+                .replace((interface.to_string(), usb_address))
+                .is_some()
+            {
+                return Err(io::Error::other(format!(
+                    "{port} matches multiple USBPcap devices"
+                )));
+            }
+        }
+    }
+    found.ok_or_else(|| io::Error::other(format!("No USBPcap device found for {port}")))
+}
+
+fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.split('{').skip(1).find_map(|part| {
+        let (name, value) = part.split_once('}')?.0.split_once('=')?;
+        (name == key).then_some(value)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = concat!(
+        "value {arg=99}{value=4}{display=[4] USB Serial Converter}{enabled=true}\n",
+        "value {arg=99}{value=4_1}{display=USB Serial Port (COM3)}{enabled=false}{parent=4}\n",
+        "value {arg=99}{value=7}{display=[7] USB Serial Converter}{enabled=true}\n",
+        "value {arg=99}{value=7_1}{display=USB Serial Port (COM30)}{enabled=false}{parent=7}\n"
+    );
+
+    #[test]
+    fn resolves_only_the_exact_port() {
+        let configs = [("USBPcap2", CONFIG.to_owned())];
+        assert_eq!(select("COM3", &configs).unwrap(), ("USBPcap2".into(), 4));
+        assert!(select("COM4", &configs).is_err());
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_unselectable_devices() {
+        let configs = [
+            ("USBPcap1", CONFIG.to_owned()),
+            ("USBPcap2", CONFIG.to_owned()),
+        ];
+        assert!(
+            select("COM3", &configs)
+                .unwrap_err()
+                .to_string()
+                .contains("multiple")
+        );
+        let configs = [(
+            "USBPcap2",
+            CONFIG.replace("{value=4}{display", "{value=5}{display"),
+        )];
+        assert!(
+            select("COM3", &configs)
+                .unwrap_err()
+                .to_string()
+                .contains("no selectable")
+        );
+    }
+}

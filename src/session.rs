@@ -12,7 +12,7 @@ use std::{
 use crate::{capture, write_event};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CTRL_C_EVENT: u32 = 0;
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
@@ -37,7 +37,7 @@ extern "system" fn on_console_event(event: u32) -> i32 {
 pub fn run(
     program: &OsStr,
     interface: &OsStr,
-    bus: u16,
+    bus: Option<u16>,
     address: u16,
 ) -> Result<(), Box<dyn Error>> {
     if !(1..=127).contains(&address) {
@@ -70,7 +70,12 @@ pub fn run(
     result.and(cleanup).map_err(Into::into)
 }
 
-fn monitor(child: &mut Child, bus: u16, address: u16, stopping: &AtomicBool) -> io::Result<()> {
+fn monitor(
+    child: &mut Child,
+    bus: Option<u16>,
+    address: u16,
+    stopping: &AtomicBool,
+) -> io::Result<()> {
     let stdout = child
         .stdout
         .take()
@@ -138,7 +143,7 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let error = monitor(&mut child, 1, 2, &AtomicBool::new(false)).unwrap_err();
+        let error = monitor(&mut child, Some(1), 2, &AtomicBool::new(false)).unwrap_err();
         assert!(error.to_string().contains("USBPcapCMD exited"));
         assert_eq!(child.try_wait().unwrap().unwrap().code(), Some(5));
     }
@@ -156,7 +161,7 @@ mod tests {
                 thread::sleep(POLL_INTERVAL);
                 assert_eq!(on_console_event(CTRL_C_EVENT), 1);
             });
-            monitor(&mut child, 1, 2, &STOPPING).unwrap();
+            monitor(&mut child, Some(1), 2, &STOPPING).unwrap();
         });
         STOPPING.store(false, Ordering::Relaxed);
         assert!(child.try_wait().unwrap().is_some());
