@@ -1,27 +1,39 @@
 use std::{
     env,
     error::Error,
+    ffi::OsStr,
     fs,
     io::{self, Write},
     process::ExitCode,
 };
 
 mod capture;
+#[cfg(windows)]
+mod session;
 
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [path, bus, address] = args.as_slice() else {
-        return Err(
-            "Usage: usb-com-monitor-rs <capture.pcapng|-> <usb-bus> <usb-address>\n\
-                    Use - to read a USBPcap .pcap stream from standard input."
-                .into(),
-        );
-    };
-    let bus = bus.to_str().ok_or("USB bus must be a number")?.parse()?;
-    let address = address
+    match args.as_slice() {
+        [path, bus, address] => read_capture(path, number(bus)?, number(address)?),
+        #[cfg(windows)]
+        [mode, program, interface, bus, address] if mode == "live" => {
+            session::run(program, interface, number(bus)?, number(address)?)
+        }
+        _ => Err("Usage: usb-com-monitor-rs <capture.pcapng|-> <usb-bus> <usb-address>\n\
+                  Use - to read a USBPcap .pcap stream from standard input.\n\
+                  Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <USBPcap interface> <usb-bus> <usb-address>"
+            .into()),
+    }
+}
+
+fn number(value: &OsStr) -> Result<u16, Box<dyn Error>> {
+    Ok(value
         .to_str()
-        .ok_or("USB address must be a number")?
-        .parse()?;
+        .ok_or("USB bus and address must be numbers")?
+        .parse()?)
+}
+
+fn read_capture(path: &OsStr, bus: u16, address: u16) -> Result<(), Box<dyn Error>> {
     let mut output = io::stdout().lock();
     if path == "-" {
         capture::read_live(io::stdin().lock(), bus, address, |event| {
