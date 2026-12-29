@@ -1,7 +1,8 @@
-use std::fmt;
+use std::{fmt, io};
 
 use pcap_file::{
     DataLink, PcapError,
+    pcap::PcapReader,
     pcapng::{
         PcapNgParser,
         blocks::{Block, interface_description::InterfaceDescriptionOption},
@@ -28,9 +29,44 @@ pub struct Event {
     pub bytes: Vec<u8>,
 }
 
+struct Decoder {
+    bus: u16,
+    address: u16,
+    origin: Option<u128>,
+}
+
+impl Decoder {
+    fn new(bus: u16, address: u16) -> Self {
+        Self {
+            bus,
+            address,
+            origin: None,
+        }
+    }
+
+    fn decode(
+        &mut self,
+        packet: &[u8],
+        original_len: u32,
+        timestamp: u128,
+    ) -> Result<Option<Event>, PcapError> {
+        let start = *self.origin.get_or_insert(timestamp);
+        if packet.len() < original_len as usize {
+            return Err(PcapError::InvalidField("Truncated USBPcap packet"));
+        }
+        Ok(
+            uart_data(packet, self.bus, self.address)?.map(|(direction, bytes)| Event {
+                nanos: timestamp.saturating_sub(start),
+                direction,
+                bytes,
+            }),
+        )
+    }
+}
+
 pub fn read(recording: &[u8], bus: u16, address: u16) -> Result<Vec<Event>, PcapError> {
     let (mut remaining, mut parser) = PcapNgParser::new(recording)?;
-    let mut origin = None;
+    let mut decoder = Decoder::new(bus, address);
     let mut events = Vec::new();
 
     while !remaining.is_empty() {
@@ -58,23 +94,36 @@ pub fn read(recording: &[u8], bus: u16, address: u16) -> Result<Vec<Event>, Pcap
             _ => return Err(PcapError::InvalidField("Unsupported timestamp resolution")),
         };
         let timestamp = packet.timestamp.as_nanos() * nanos_per_tick;
-        let start = *origin.get_or_insert(timestamp);
-        let nanos = timestamp.saturating_sub(start);
-        if packet.data.len() < packet.original_len as usize {
-            return Err(PcapError::InvalidField("Truncated USBPcap packet"));
-        }
-        if let Some((direction, bytes)) = uart_data(&packet.data, bus, address)? {
-            events.push(Event {
-                nanos,
-                direction,
-                bytes,
-            });
+        if let Some(event) = decoder.decode(&packet.data, packet.original_len, timestamp)? {
+            events.push(event);
         }
     }
-    if origin.is_none() {
+    if decoder.origin.is_none() {
         return Err(PcapError::InvalidField("No USBPcap packets"));
     }
     Ok(events)
+}
+
+pub fn read_live(
+    input: impl io::Read,
+    bus: u16,
+    address: u16,
+    mut emit: impl FnMut(Event) -> io::Result<()>,
+) -> Result<(), PcapError> {
+    let mut reader = PcapReader::new(input)?;
+    if reader.header().datalink != DataLink::USBPCAP {
+        return Err(PcapError::InvalidField("Expected a USBPcap .pcap stream"));
+    }
+    let mut decoder = Decoder::new(bus, address);
+    while let Some(packet) = reader.next_packet() {
+        let packet = packet?;
+        if let Some(event) =
+            decoder.decode(&packet.data, packet.orig_len, packet.timestamp.as_nanos())?
+        {
+            emit(event).map_err(PcapError::IoError)?;
+        }
+    }
+    Ok(())
 }
 
 fn uart_data(
