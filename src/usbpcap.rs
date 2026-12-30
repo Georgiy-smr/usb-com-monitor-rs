@@ -1,8 +1,9 @@
 use std::{ffi::OsStr, io, os::windows::process::CommandExt, process::Command};
 
-use crate::session::CREATE_NO_WINDOW;
+use crate::{port::PortWatch, session::CREATE_NO_WINDOW};
 
-pub fn locate(program: &OsStr, port: &OsStr) -> io::Result<(String, u16)> {
+pub fn locate_port(program: &OsStr, port: &OsStr) -> io::Result<(String, u16, PortWatch)> {
+    let watch = PortWatch::new(port);
     let port = port.to_string_lossy().to_ascii_uppercase();
     if !port.strip_prefix("COM").is_some_and(|number| {
         !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
@@ -30,7 +31,10 @@ pub fn locate(program: &OsStr, port: &OsStr) -> io::Result<(String, u16)> {
             "USBPcapCMD did not list any capture interfaces",
         ));
     }
-    select(&port, &configs)
+    let (interface, address) = select(&port, &configs)?;
+    let mut watch = watch?;
+    watch.check()?;
+    Ok((interface, address, watch))
 }
 
 fn extcap(program: &OsStr, args: &[&str]) -> io::Result<String> {

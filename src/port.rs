@@ -58,6 +58,31 @@ fn wide_name(name: &OsStr) -> Vec<u16> {
     name.encode_wide().chain([0]).collect()
 }
 
+pub fn available() -> io::Result<Vec<String>> {
+    let mut buffer = vec![0; 32_768];
+    // SAFETY: null requests all names and the buffer holds the supplied count.
+    let count =
+        unsafe { QueryDosDeviceW(std::ptr::null(), buffer.as_mut_ptr(), buffer.len() as u32) };
+    if count == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut ports: Vec<u16> = buffer[..count as usize]
+        .split(|&unit| unit == 0)
+        .filter_map(|name| {
+            String::from_utf16_lossy(name)
+                .strip_prefix("COM")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    Ok(ports
+        .into_iter()
+        .map(|number| format!("COM{number}"))
+        .collect())
+}
+
 fn mapping(name: &[u16]) -> io::Result<Option<Vec<u16>>> {
     let mut buffer = vec![0; 256];
     loop {
