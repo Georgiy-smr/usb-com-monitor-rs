@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Write},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 use serde_json::{Value, json};
@@ -15,9 +15,8 @@ pub fn run_live(program: &OsStr, port: &OsStr, path: &OsStr) -> Result<(), Box<d
     let (interface, address, watch) = usbpcap::locate_port(program, port)?;
     let file = File::create_new(path)?;
     let port = port.to_string_lossy();
-    let journal = Arc::new(Mutex::new(Journal::start(
-        file, &port, &interface, address,
-    )?));
+    let output = Journal::start(file, &port, &interface, address)?;
+    let journal = Arc::new(Mutex::new(output));
     let writer = Arc::clone(&journal);
     eprintln!("{port} -> {interface}, USB address {address}");
     let result = session::run_console(
@@ -43,10 +42,8 @@ pub fn run_live(program: &OsStr, port: &OsStr, path: &OsStr) -> Result<(), Box<d
     let finish = journal
         .lock()
         .map_err(|_| io::Error::other("Journal writer panicked"))?
-        .finish(reason, detail.as_deref(), 0);
-    if result.is_err()
-        && let Err(error) = &finish
-    {
+        .finish(reason, detail.as_deref());
+    if let (Err(_), Err(error)) = (&result, &finish) {
         eprintln!("Could not finish journal: {error}");
     }
     result?;
@@ -61,9 +58,7 @@ pub struct Journal<W> {
 
 impl<W: Write> Journal<W> {
     pub fn start(output: W, port: &str, interface: &str, address: u16) -> io::Result<Self> {
-        let started = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?;
+        let started = UNIX_EPOCH.elapsed().map_err(io::Error::other)?;
         let mut journal = Self {
             output,
             records: 0,
@@ -93,19 +88,14 @@ impl<W: Write> Journal<W> {
         Ok(())
     }
 
-    pub fn finish(
-        &mut self,
-        reason: &str,
-        error: Option<&str>,
-        display_dropped: usize,
-    ) -> io::Result<()> {
+    pub fn finish(&mut self, reason: &str, error: Option<&str>) -> io::Result<()> {
         if self.failed {
             // A partial line cannot be followed by a valid footer.
             return Ok(());
         }
         let mut footer = json!({
             "type": "session_end", "reason": reason, "traffic_records": self.records,
-            "display_dropped": display_dropped,
+            "display_dropped": 0,
         });
         if let Some(error) = error {
             footer["error"] = json!(error);
@@ -114,11 +104,9 @@ impl<W: Write> Journal<W> {
     }
 
     fn line(&mut self, value: Value) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec(&value).map_err(io::Error::other)?;
-        bytes.push(b'\n');
         let result = self
             .output
-            .write_all(&bytes)
+            .write_all(format!("{value}\n").as_bytes())
             .and_then(|()| self.output.flush());
         self.failed |= result.is_err();
         result
@@ -154,10 +142,11 @@ mod tests {
             journal.record(&event)
         })
         .unwrap();
-        let running = fs::read_to_string(&path).unwrap();
-        journal.finish("user_stop", None, 0).unwrap();
+        let read = || fs::read_to_string(&path).unwrap();
+        let running = read();
+        journal.finish("user_stop", None).unwrap();
         drop(journal);
-        let finished = fs::read_to_string(&path).unwrap();
+        let finished = read();
         fs::remove_file(path).unwrap();
 
         let lines: Vec<Value> = running

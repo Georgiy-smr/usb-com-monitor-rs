@@ -19,6 +19,7 @@ use crate::{
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CTRL_C_EVENT: u32 = 0;
+const CONTROL_C_EXIT: i32 = 0xc000_013a_u32 as i32;
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 #[link(name = "shell32")]
@@ -126,7 +127,13 @@ pub fn run_console(
         }
         thread::sleep(POLL_INTERVAL);
     }
-    Ok(session.wait()?)
+    match session.wait() {
+        Err(error) if error.raw_os_error() == Some(CONTROL_C_EXIT) => {
+            STOPPING.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        result => Ok(result?),
+    }
 }
 
 fn run(
@@ -219,6 +226,9 @@ fn read_and_wait<'scope>(
         check_port()?;
         if let Some(status) = child.try_wait()? {
             return match (received_capture, status.success()) {
+                (_, false) if status.code() == Some(CONTROL_C_EXIT) => {
+                    Err(io::Error::from_raw_os_error(CONTROL_C_EXIT))
+                }
                 (_, false) => Err(io::Error::other(format!(
                     "USBPcapCMD exited with {status}. Check its message above."
                 ))),
