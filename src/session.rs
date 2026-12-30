@@ -1,6 +1,6 @@
 use std::{
     error::Error,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, BufRead, BufReader},
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
@@ -13,6 +13,7 @@ use std::{
 use crate::{
     capture::{self, Event},
     port::PortWatch,
+    usbpcap,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -53,19 +54,36 @@ impl CaptureSession {
         port: Option<PortWatch>,
         emit: impl FnMut(Event) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
-        let (stop, cancellation) = mpsc::sync_channel(1);
         let (program, interface) = (program.to_owned(), interface.to_owned());
-        let worker = thread::Builder::new().spawn(move || {
+        Self::spawn(move |cancellation| {
+            run(&program, &interface, bus, address, port, cancellation, emit)
+        })
+    }
+
+    pub fn start_port(
+        program: OsString,
+        port: String,
+        emit: impl FnMut(Event) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn(move |cancellation| {
+            let (interface, address, watch) = usbpcap::locate_port(&program, port.as_ref())?;
             run(
                 &program,
-                &interface,
-                bus,
+                interface.as_ref(),
+                None,
                 address,
-                port,
-                &cancellation,
+                Some(watch),
+                cancellation,
                 emit,
             )
-        })?;
+        })
+    }
+
+    fn spawn(
+        work: impl FnOnce(&Receiver<()>) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        let (stop, cancellation) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new().spawn(move || work(&cancellation))?;
         Ok(Self { stop, worker })
     }
 
