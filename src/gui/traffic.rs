@@ -121,6 +121,7 @@ mod tests {
 
     fn event(index: usize) -> Event {
         Event {
+            capture_unix_us: 0,
             nanos: index as u128,
             direction: Direction::Tx,
             bytes: Vec::new(),
