@@ -4,9 +4,12 @@ use eframe::egui;
 
 use crate::{port, session::CaptureSession};
 
+mod traffic;
+use traffic::Traffic;
+
 pub fn run(program: OsString) -> Result<(), Box<dyn Error>> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([460.0, 245.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([760.0, 490.0]),
         ..Default::default()
     };
     let mut app = Monitor {
@@ -27,6 +30,7 @@ struct Monitor {
     session: Option<CaptureSession>,
     stopping: bool,
     status: String,
+    traffic: Option<Traffic>,
 }
 
 impl Monitor {
@@ -43,10 +47,12 @@ impl Monitor {
     }
 
     fn start(&mut self) {
-        match CaptureSession::start_port(self.program.clone(), self.selected.clone(), |_| Ok(())) {
+        let (traffic, emit) = Traffic::new();
+        match CaptureSession::start_port(self.program.clone(), self.selected.clone(), emit) {
             Ok(session) => {
                 self.session = Some(session);
                 self.status = "Сеанс запущен".into();
+                self.traffic = Some(traffic);
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -102,6 +108,12 @@ impl eframe::App for Monitor {
             });
             ui.separator();
             ui.label(&self.status);
+            ui.separator();
+            if let Some(traffic) = &mut self.traffic {
+                traffic.show(ui);
+            } else {
+                ui.label("Запусти захват, чтобы увидеть TX/RX.");
+            }
         });
         if self.session.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));

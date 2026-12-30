@@ -73,16 +73,7 @@ fn read_capture(path: &OsStr, bus: u16, address: u16) -> Result<(), Box<dyn Erro
 }
 
 fn write_event(output: &mut impl Write, event: capture::Event) -> io::Result<()> {
-    write!(
-        output,
-        "{:.3} ms {}",
-        event.nanos as f64 / 1_000_000.0,
-        event.direction
-    )?;
-    for byte in event.bytes {
-        write!(output, " {byte:02X}")?;
-    }
-    writeln!(output)
+    writeln!(output, "{event}")
 }
 
 fn main() -> ExitCode {
