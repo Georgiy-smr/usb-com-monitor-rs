@@ -3,13 +3,23 @@ use std::{
     ffi::OsStr,
     fs::File,
     io::{self, Write},
-    sync::{Arc, Mutex},
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::AtomicUsize},
     time::UNIX_EPOCH,
 };
 
 use serde_json::{Value, json};
 
 use crate::{capture::Event, print_event, session, usbpcap};
+
+pub struct Recording {
+    pub path: PathBuf,
+    pub display_dropped: Arc<AtomicUsize>,
+}
+
+pub fn write_error(error: io::Error) -> io::Error {
+    io::Error::other(format!("Ошибка журнала: {error}"))
+}
 
 pub fn run_live(program: &OsStr, port: &OsStr, path: &OsStr) -> Result<(), Box<dyn Error>> {
     let (interface, address, watch) = usbpcap::locate_port(program, port)?;
@@ -42,7 +52,7 @@ pub fn run_live(program: &OsStr, port: &OsStr, path: &OsStr) -> Result<(), Box<d
     let finish = journal
         .lock()
         .map_err(|_| io::Error::other("Journal writer panicked"))?
-        .finish(reason, detail.as_deref());
+        .finish(reason, detail.as_deref(), 0);
     if let (Err(_), Err(error)) = (&result, &finish) {
         eprintln!("Could not finish journal: {error}");
     }
@@ -88,14 +98,19 @@ impl<W: Write> Journal<W> {
         Ok(())
     }
 
-    pub fn finish(&mut self, reason: &str, error: Option<&str>) -> io::Result<()> {
+    pub fn finish(
+        &mut self,
+        reason: &str,
+        error: Option<&str>,
+        display_dropped: usize,
+    ) -> io::Result<()> {
         if self.failed {
             // A partial line cannot be followed by a valid footer.
             return Ok(());
         }
         let mut footer = json!({
             "type": "session_end", "reason": reason, "traffic_records": self.records,
-            "display_dropped": 0,
+            "display_dropped": display_dropped,
         });
         if let Some(error) = error {
             footer["error"] = json!(error);
@@ -144,7 +159,7 @@ mod tests {
         .unwrap();
         let read = || fs::read_to_string(&path).unwrap();
         let running = read();
-        journal.finish("user_stop", None).unwrap();
+        journal.finish("user_stop", None, 7).unwrap();
         drop(journal);
         let finished = read();
         fs::remove_file(path).unwrap();
@@ -163,5 +178,6 @@ mod tests {
         let footer: Value = serde_json::from_str(finished.lines().last().unwrap()).unwrap();
         assert_eq!(footer["reason"], "user_stop");
         assert_eq!(footer["traffic_records"], 2);
+        assert_eq!(footer["display_dropped"], 7);
     }
 }

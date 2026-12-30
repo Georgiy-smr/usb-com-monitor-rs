@@ -14,6 +14,7 @@ unsafe extern "system" {
 }
 
 pub struct PortWatch {
+    pub end_reason: Option<&'static str>,
     label: String,
     name: Vec<u16>,
     initial_mapping: Vec<u16>,
@@ -27,6 +28,7 @@ impl PortWatch {
         let initial_mapping = mapping(&name)?
             .ok_or_else(|| io::Error::other(format!("{label} is no longer available")))?;
         Ok(Self {
+            end_reason: None,
             label,
             name,
             initial_mapping,
@@ -40,17 +42,16 @@ impl PortWatch {
             return Ok(());
         }
         self.next_check = now + CHECK_INTERVAL;
-        match mapping(&self.name)?.as_deref() {
-            Some(current) if current == self.initial_mapping => Ok(()),
-            Some(_) => Err(io::Error::other(format!(
-                "{} changed devices. Capture stopped.",
-                self.label
-            ))),
-            None => Err(io::Error::other(format!(
-                "{} disconnected. Capture stopped.",
-                self.label
-            ))),
-        }
+        let (reason, message) = match mapping(&self.name)?.as_deref() {
+            Some(current) if current == self.initial_mapping => return Ok(()),
+            Some(_) => ("port_changed", "changed devices"),
+            None => ("adapter_disconnected", "disconnected"),
+        };
+        self.end_reason = Some(reason);
+        Err(io::Error::other(format!(
+            "{} {message}. Capture stopped.",
+            self.label
+        )))
     }
 }
 

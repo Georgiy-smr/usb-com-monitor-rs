@@ -4,14 +4,18 @@ use std::{
     io::{self, BufRead, BufReader},
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
 
 use crate::{
     capture::{self, Event},
+    journal::{self, Journal, Recording},
     port::PortWatch,
     usbpcap,
 };
@@ -42,6 +46,7 @@ extern "system" fn on_console_event(event: u32) -> i32 {
 
 pub struct CaptureSession {
     stop: SyncSender<()>,
+    reason: Arc<OnceLock<&'static str>>,
     worker: JoinHandle<io::Result<()>>,
 }
 
@@ -52,43 +57,99 @@ impl CaptureSession {
         interface: &OsStr,
         bus: Option<u16>,
         address: u16,
-        port: Option<PortWatch>,
+        mut port: Option<PortWatch>,
         emit: impl FnMut(Event) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
         let (program, interface) = (program.to_owned(), interface.to_owned());
-        Self::spawn(move |cancellation| {
-            run(&program, &interface, bus, address, port, cancellation, emit)
-        })
-    }
-
-    pub fn start_port(
-        program: OsString,
-        port: String,
-        emit: impl FnMut(Event) -> io::Result<()> + Send + 'static,
-    ) -> io::Result<Self> {
-        Self::spawn(move |cancellation| {
-            let (interface, address, watch) = usbpcap::locate_port(&program, port.as_ref())?;
+        Self::spawn(move |cancellation, _| {
             run(
                 &program,
-                interface.as_ref(),
-                None,
+                &interface,
+                bus,
                 address,
-                Some(watch),
+                port.as_mut(),
                 cancellation,
                 emit,
             )
         })
     }
 
+    pub fn start_port(
+        program: OsString,
+        port: String,
+        recording: Option<Recording>,
+        mut emit: impl FnMut(Event) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn(move |cancellation, stop_reason| {
+            let (interface, address, mut watch) = usbpcap::locate_port(&program, port.as_ref())?;
+            let Some(recording) = recording else {
+                return run(
+                    &program,
+                    interface.as_ref(),
+                    None,
+                    address,
+                    Some(&mut watch),
+                    cancellation,
+                    emit,
+                );
+            };
+            let file = std::fs::File::create_new(recording.path).map_err(journal::write_error)?;
+            let mut journal =
+                Journal::start(file, &port, &interface, address).map_err(journal::write_error)?;
+            let result = run(
+                &program,
+                interface.as_ref(),
+                None,
+                address,
+                Some(&mut watch),
+                cancellation,
+                |event| {
+                    journal.record(&event).map_err(journal::write_error)?;
+                    emit(event)
+                },
+            );
+            let detail = result.as_ref().err().map(ToString::to_string);
+            let reason = match &result {
+                Ok(()) => stop_reason.get().copied().unwrap_or("source_ended"),
+                Err(_) => watch.end_reason.unwrap_or("capture_error"),
+            };
+            let dropped = recording.display_dropped.load(Ordering::Relaxed);
+            let finish = journal
+                .finish(reason, detail.as_deref(), dropped)
+                .map_err(journal::write_error);
+            match (result, finish) {
+                (Err(capture), Err(journal)) => {
+                    Err(io::Error::other(format!("{capture}\n{journal}")))
+                }
+                (result, finish) => result.and(finish),
+            }
+        })
+    }
+
     fn spawn(
-        work: impl FnOnce(&Receiver<()>) -> io::Result<()> + Send + 'static,
+        work: impl FnOnce(&Receiver<()>, &OnceLock<&'static str>) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
         let (stop, cancellation) = mpsc::sync_channel(1);
-        let worker = thread::Builder::new().spawn(move || work(&cancellation))?;
-        Ok(Self { stop, worker })
+        let reason = Arc::new(OnceLock::new());
+        let worker_reason = Arc::clone(&reason);
+        let worker = thread::Builder::new().spawn(move || work(&cancellation, &worker_reason))?;
+        Ok(Self {
+            stop,
+            worker,
+            reason,
+        })
     }
 
     pub fn request_stop(&self) {
+        self.request_end("user_stop");
+    }
+
+    pub fn request_close(&self) {
+        self.request_end("window_closed");
+    }
+
+    fn request_end(&self, reason: &'static str) {
+        let _ = self.reason.set(reason);
         let _ = self.stop.try_send(());
     }
 
@@ -141,7 +202,7 @@ fn run(
     interface: &OsStr,
     bus: Option<u16>,
     address: u16,
-    mut port: Option<PortWatch>,
+    mut port: Option<&mut PortWatch>,
     cancellation: &Receiver<()>,
     emit: impl FnMut(Event) -> io::Result<()> + Send,
 ) -> io::Result<()> {
@@ -170,7 +231,7 @@ fn run(
         .spawn()
         .map_err(|error| io::Error::other(format!("Could not start {program:?}: {error}")))?;
     monitor(&mut child, bus, address, cancellation, emit, || {
-        port.as_mut().map_or(Ok(()), PortWatch::check)
+        port.as_deref_mut().map_or(Ok(()), PortWatch::check)
     })
 }
 
@@ -295,7 +356,11 @@ mod tests {
             assert!(child.try_wait()?.is_some());
             Ok(())
         });
-        let session = CaptureSession { stop, worker };
+        let session = CaptureSession {
+            stop,
+            worker,
+            reason: Arc::default(),
+        };
         started.recv_timeout(Duration::from_secs(5)).unwrap();
         session.request_stop();
         session.wait().unwrap();
