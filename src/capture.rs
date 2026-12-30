@@ -29,6 +29,21 @@ pub struct Event {
     pub bytes: Vec<u8>,
 }
 
+impl fmt::Display for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:.3} ms {}",
+            self.nanos as f64 / 1_000_000.0,
+            self.direction
+        )?;
+        for byte in &self.bytes {
+            write!(f, " {byte:02X}")?;
+        }
+        Ok(())
+    }
+}
+
 struct Decoder {
     bus: Option<u16>,
     address: u16,
