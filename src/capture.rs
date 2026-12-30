@@ -24,6 +24,8 @@ impl fmt::Display for Direction {
 }
 
 pub struct Event {
+    #[cfg(windows)]
+    pub capture_unix_us: u128,
     pub nanos: u128,
     pub direction: Direction,
     pub bytes: Vec<u8>,
@@ -71,6 +73,8 @@ impl Decoder {
         }
         Ok(
             uart_data(packet, self.bus, self.address)?.map(|(direction, bytes)| Event {
+                #[cfg(windows)]
+                capture_unix_us: timestamp / 1_000,
                 nanos: timestamp.saturating_sub(start),
                 direction,
                 bytes,

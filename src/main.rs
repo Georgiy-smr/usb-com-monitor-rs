@@ -11,6 +11,8 @@ mod capture;
 #[cfg(windows)]
 mod gui;
 #[cfg(windows)]
+mod journal;
+#[cfg(windows)]
 mod port;
 #[cfg(windows)]
 mod session;
@@ -28,6 +30,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             eprintln!("{} -> {interface}, USB address {address}", port.to_string_lossy());
             session::run_console(program, interface.as_ref(), None, address, Some(watch), print_event)
         }
+        #[cfg(windows)]
+        [mode, program, port, path] if mode == "live" => journal::run_live(program, port, path),
         [path, bus, address] => read_capture(path, number(bus)?, number(address)?),
         #[cfg(windows)]
         [mode, program, interface, bus, address] if mode == "live" => {
@@ -36,7 +40,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         _ => Err("Usage: usb-com-monitor-rs <capture.pcapng|-> <usb-bus> <usb-address>\n\
                   Use - to read a USBPcap .pcap stream from standard input.\n\
                   Windows: usb-com-monitor-rs gui <USBPcapCMD.exe>\n\
-                  Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <COM-port>\n\
+                  Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <COM-port> [journal.jsonl]\n\
                   Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <USBPcap interface> <usb-bus> <usb-address>"
             .into()),
     }

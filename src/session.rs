@@ -102,6 +102,10 @@ impl CaptureSession {
     }
 }
 
+pub fn console_interrupted() -> bool {
+    STOPPING.load(Ordering::Relaxed)
+}
+
 pub fn run_console(
     program: &OsStr,
     interface: &OsStr,
@@ -196,7 +200,10 @@ fn read_and_wait<'scope>(
         if input.fill_buf()?.is_empty() {
             return Ok(false);
         }
-        capture::read_live(input, bus, address, emit).map_err(io::Error::other)?;
+        capture::read_live(input, bus, address, emit).map_err(|error| match error {
+            pcap_file::PcapError::IoError(source) => source,
+            other => io::Error::other(other),
+        })?;
         Ok(true)
     })?;
     while !reader.is_finished() {
