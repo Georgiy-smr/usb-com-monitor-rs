@@ -17,7 +17,7 @@ const HISTORY_LIMIT: usize = 1024;
 
 pub(super) struct Traffic {
     pending: Receiver<Event>,
-    dropped: Arc<AtomicUsize>,
+    pub(super) dropped: Arc<AtomicUsize>,
     history: VecDeque<Event>,
 }
 

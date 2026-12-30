@@ -2,7 +2,7 @@ use std::{error::Error, ffi::OsString, time::Duration};
 
 use eframe::egui;
 
-use crate::{port, session::CaptureSession};
+use crate::{journal::Recording, port, session::CaptureSession};
 
 mod traffic;
 use traffic::Traffic;
@@ -29,6 +29,9 @@ struct Monitor {
     selected: String,
     session: Option<CaptureSession>,
     stopping: bool,
+    closing: bool,
+    record: bool,
+    journal_path: String,
     status: String,
     traffic: Option<Traffic>,
 }
@@ -48,7 +51,16 @@ impl Monitor {
 
     fn start(&mut self) {
         let (traffic, emit) = Traffic::new();
-        match CaptureSession::start_port(self.program.clone(), self.selected.clone(), emit) {
+        let recording = self.record.then(|| Recording {
+            path: self.journal_path.trim().trim_matches('"').into(),
+            display_dropped: traffic.dropped.clone(),
+        });
+        match CaptureSession::start_port(
+            self.program.clone(),
+            self.selected.clone(),
+            recording,
+            emit,
+        ) {
             Ok(session) => {
                 self.session = Some(session);
                 self.status = "Сеанс запущен".into();
@@ -61,16 +73,29 @@ impl Monitor {
 
 impl eframe::App for Monitor {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|input| input.viewport().close_requested())
+            && let Some(session) = &self.session
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            session.request_close();
+            self.stopping = true;
+            self.closing = true;
+            self.status = "Завершаем захват…".into();
+        }
         if self
             .session
             .as_ref()
             .is_some_and(CaptureSession::is_finished)
             && let Some(session) = self.session.take()
         {
-            self.status = session
-                .wait()
-                .map_or_else(|error| error.to_string(), |()| "Захват завершён".into());
+            let result = session.wait();
+            if self.closing && result.is_ok() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            self.status =
+                result.map_or_else(|error| error.to_string(), |()| "Захват завершён".into());
             self.stopping = false;
+            self.closing = false;
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             let idle = self.session.is_none();
@@ -85,11 +110,20 @@ impl eframe::App for Monitor {
                 if ui.button("Обновить").clicked() {
                     self.refresh();
                 }
+                ui.checkbox(&mut self.record, "Записывать журнал");
+                if self.record {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.journal_path)
+                            .hint_text("Путь к новому файлу .jsonl")
+                            .desired_width(f32::INFINITY),
+                    );
+                }
             });
+            let path_ready = !self.record || !self.journal_path.trim().is_empty();
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
-                        idle && !self.selected.is_empty(),
+                        idle && !self.selected.is_empty() && path_ready,
                         egui::Button::new("Старт"),
                     )
                     .clicked()
@@ -122,7 +156,7 @@ impl eframe::App for Monitor {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(session) = self.session.take() {
-            session.request_stop();
+            session.request_close();
             let _ = session.wait();
         }
     }
