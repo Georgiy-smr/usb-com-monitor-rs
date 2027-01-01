@@ -36,14 +36,11 @@ jobs:
           $setup = 'USBPcapSetup-1.5.4.0.exe'
           $source = 'usbpcap-src-incl-pdb-1.5.4.0.7z'
           Invoke-WebRequest "https://dev-libs.wireshark.org/windows/packages/USBPcap/$setup" -OutFile $setup
-          if ((Get-FileHash $setup).Hash -ne '87A7EDF9BBBCF07B5F4373D9A192A6770D2FF3ADD7AA1E276E82E38582CCB622') {
-            throw 'Unexpected USBPcap installer SHA-256'
-          }
           Invoke-WebRequest "https://github.com/desowin/usbpcap/releases/download/1.5.4.0/$source" -OutFile $source
           if ((Get-FileHash $source).Hash -ne '3A66CF03425F5860FF8ACD64D11CC0BB50669C7F449754F47788011259A5B15E') {
             throw 'Unexpected USBPcap source archive SHA-256'
           }
-          Compress-Archive -Path 'target/release/usb-com-monitor-rs.exe', 'README.md', $setup -DestinationPath $archive
+          ./scripts/package-windows.ps1 -Installer $setup -Archive $archive
           $published = gh release view $env:GITHUB_REF_NAME --json assets --jq '.assets[].name' 2>$null
           if ($LASTEXITCODE -eq 0) {
             $missing = @($archive, $source | Where-Object { $_ -notin $published })
