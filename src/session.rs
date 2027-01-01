@@ -197,6 +197,11 @@ pub fn run_console(
     }
 }
 
+pub fn is_administrator() -> bool {
+    // SAFETY: This query takes no pointers.
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
 fn run(
     program: &OsStr,
     interface: &OsStr,
@@ -211,8 +216,8 @@ fn run(
             "USB device address must be between 1 and 127",
         ));
     }
-    // SAFETY: This query takes no pointers. Elevation keeps USBPcapCMD in one process.
-    if unsafe { IsUserAnAdmin() } == 0 {
+    // Elevation keeps USBPcapCMD in one process.
+    if !is_administrator() {
         return Err(io::Error::other(
             "Live capture requires an administrator Command Prompt",
         ));
