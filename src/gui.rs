@@ -8,7 +8,9 @@ use crate::{
     session::{self, CaptureSession},
 };
 
+mod setup;
 mod traffic;
+use setup::Setup;
 use traffic::Traffic;
 
 pub fn run(program: Option<OsString>) -> Result<(), Box<dyn Error>> {
@@ -16,8 +18,10 @@ pub fn run(program: Option<OsString>) -> Result<(), Box<dyn Error>> {
         viewport: egui::ViewportBuilder::default().with_inner_size([760.0, 490.0]),
         ..Default::default()
     };
+    let (program, setup) = setup::prepare(program);
     let mut app = Monitor {
         program,
+        setup,
         administrator: session::is_administrator(),
         status: "Готов к запуску".into(),
         ..Default::default()
@@ -30,6 +34,7 @@ pub fn run(program: Option<OsString>) -> Result<(), Box<dyn Error>> {
 #[derive(Default)]
 struct Monitor {
     program: Option<OsString>,
+    setup: Option<Setup>,
     administrator: bool,
     ports: Vec<String>,
     selected: String,
@@ -77,6 +82,12 @@ impl Monitor {
 
 impl eframe::App for Monitor {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(program) = self.setup.as_mut().and_then(|setup| setup.show(ctx)) {
+            self.program = Some(program);
+            self.setup = None;
+            self.status = "USBPcap установлен. Если установщик запросил перезагрузку, выполните её перед захватом.".into();
+            self.refresh();
+        }
         if ctx.input(|input| input.viewport().close_requested())
             && let Some(session) = &self.session
         {
@@ -105,8 +116,10 @@ impl eframe::App for Monitor {
             let idle = self.session.is_none();
             if let Some(program) = &self.program {
                 ui.label(format!("USBPcapCMD: {}", program.to_string_lossy()));
-            } else {
-                ui.label("USBPcapCMD.exe не найден. Установите USBPcap или Wireshark с компонентом USBPcap и снова откройте монитор.");
+            } else if let Some(setup) = &mut self.setup
+                && ui.button("Настроить USBPcap").clicked()
+            {
+                setup.open = true;
             }
             if !self.administrator {
                 ui.label("Для захвата запустите монитор от имени администратора.");
@@ -135,8 +148,7 @@ impl eframe::App for Monitor {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
-                        idle
-                            && self.program.is_some()
+                        idle && self.program.is_some()
                             && self.administrator
                             && !self.selected.is_empty()
                             && path_ready,
