@@ -9,6 +9,8 @@ use std::{
 
 mod capture;
 #[cfg(windows)]
+mod elevation;
+#[cfg(windows)]
 mod gui;
 #[cfg(windows)]
 mod journal;
@@ -23,7 +25,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         #[cfg(windows)]
-        [] => gui::run(None),
+        [] => run_monitor(),
         #[cfg(windows)]
         [mode, program] if mode == "gui" => gui::run(Some(program.clone())),
         #[cfg(windows)]
@@ -83,7 +85,29 @@ fn write_event(output: &mut impl Write, event: capture::Event) -> io::Result<()>
     writeln!(output, "{event}")
 }
 
-fn main() -> ExitCode {
+#[cfg(windows)]
+fn run_monitor() -> Result<(), Box<dyn Error>> {
+    gui::run(None)
+}
+
+#[cfg(windows)]
+pub fn run_elevated_monitor() -> Result<(), Box<dyn Error>> {
+    use windows_sys::Win32::Foundation::ERROR_CANCELLED;
+
+    if session::is_administrator() {
+        return run_monitor();
+    }
+    if env::args_os().nth(1).is_some_and(|arg| arg == "--elevated") {
+        return Err("Для захвата нужны права администратора.".into());
+    }
+    match elevation::launch(&env::current_exe()?, Some(OsStr::new("--elevated"))) {
+        Ok(_) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(ERROR_CANCELLED as i32) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn run_cli() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

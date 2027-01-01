@@ -2,6 +2,12 @@
 name = "usb-com-monitor-rs"
 version = "0.1.0"
 edition = "2024"
+default-run = "usb-com-monitor-rs"
+
+[[bin]]
+name = "usb-com-monitor-window"
+test = false
+bench = false
 
 [dependencies]
 pcap-file = "2"
@@ -9,4 +15,4 @@ pcap-file = "2"
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 serde_json = "1"
-windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

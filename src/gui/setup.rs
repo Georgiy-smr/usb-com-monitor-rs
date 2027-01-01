@@ -2,11 +2,8 @@ use std::{
     env,
     ffi::OsString,
     io,
-    os::windows::{
-        ffi::OsStrExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
-    path::{Path, PathBuf},
+    os::windows::io::{AsRawHandle, OwnedHandle},
+    path::PathBuf,
     ptr::null_mut,
     time::Duration,
 };
@@ -19,14 +16,11 @@ use windows_sys::{
             Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
             Threading::WaitForSingleObject,
         },
-        UI::Shell::{
-            SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-        },
     },
     w,
 };
 
-use crate::usbpcap;
+use crate::{elevation, usbpcap};
 
 const INSTALLER: &str = "USBPcapSetup-1.5.4.0.exe";
 
@@ -106,7 +100,7 @@ impl Setup {
                     if let Some(installer) = &self.installer
                         && ui.button("Установить 1.5.4.0").clicked()
                     {
-                        match launch(installer) {
+                        match elevation::launch(installer, None) {
                             Ok(process) => {
                                 self.process = Some(process);
                                 self.message = "Завершите установку в окне USBPcap.".into();
@@ -149,25 +143,4 @@ fn check() -> io::Result<Option<OsString>> {
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
         error => Err(io::Error::other(format!("Не удалось проверить USBPcap: {}", io::Error::from_raw_os_error(error as i32)))),
     }
-}
-
-fn launch(path: &Path) -> io::Result<OwnedHandle> {
-    let executable: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        lpVerb: w!("runas"),
-        lpFile: executable.as_ptr(),
-        nShow: 1,
-        ..Default::default()
-    };
-    // SAFETY: info has the required size, and the wide strings live through the call.
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if info.hProcess.is_null() {
-        return Err(io::Error::other("Windows не вернула процесс установщика."));
-    }
-    // SAFETY: SEE_MASK_NOCLOSEPROCESS transfers the non-null process handle to this caller.
-    Ok(unsafe { OwnedHandle::from_raw_handle(info.hProcess) })
 }
