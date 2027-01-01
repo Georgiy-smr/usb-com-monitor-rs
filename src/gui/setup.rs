@@ -20,6 +20,7 @@ use windows_sys::{
     w,
 };
 
+use super::theme;
 use crate::{elevation, usbpcap};
 
 const INSTALLER: &str = "USBPcapSetup-1.5.4.0.exe";
@@ -98,7 +99,7 @@ impl Setup {
             ui.horizontal(|ui| {
                 if self.process.is_none() {
                     if let Some(installer) = &self.installer
-                        && ui.button("Установить 1.5.4.0").clicked()
+                        && ui.add(theme::accent_button("Установить 1.5.4.0")).clicked()
                     {
                         match elevation::launch(installer, None) {
                             Ok(process) => {
