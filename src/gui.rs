@@ -10,6 +10,7 @@ use crate::{
 
 mod journal_target;
 mod setup;
+mod theme;
 mod traffic;
 use journal_target::JournalTarget;
 use setup::Setup;
@@ -17,7 +18,9 @@ use traffic::Traffic;
 
 pub fn run(program: Option<OsString>) -> Result<(), Box<dyn Error>> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([760.0, 490.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([760.0, 490.0])
+            .with_min_inner_size([550.0, 390.0]),
         ..Default::default()
     };
     let (program, setup) = setup::prepare(program);
@@ -29,7 +32,10 @@ pub fn run(program: Option<OsString>) -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     app.refresh();
-    let create: eframe::AppCreator<'_> = Box::new(move |_| Ok(Box::new(app)));
+    let create: eframe::AppCreator<'_> = Box::new(move |context| {
+        theme::apply(&context.egui_ctx);
+        Ok(Box::new(app))
+    });
     Ok(eframe::run_native("USB COM Monitor", options, create)?)
 }
 
@@ -113,10 +119,13 @@ impl eframe::App for Monitor {
             self.stopping = false;
             self.closing = false;
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let panel = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BACKGROUND).inner_margin(14));
+        panel.show(ctx, |ui| {
             let idle = self.session.is_none();
+            ui.heading("Захват");
             if let Some(program) = &self.program {
-                ui.label(format!("USBPcapCMD: {}", program.to_string_lossy()));
+                ui.weak(format!("USBPcapCMD: {}", program.to_string_lossy()));
             } else if let Some(setup) = &mut self.setup
                 && ui.button("Настроить USBPcap").clicked()
             {
@@ -126,30 +135,40 @@ impl eframe::App for Monitor {
                 ui.label("Для захвата запустите монитор от имени администратора.");
             }
             ui.add_enabled_ui(idle, |ui| {
-                egui::ComboBox::from_label("COM-порт")
-                    .selected_text(&self.selected)
-                    .show_ui(ui, |ui| {
-                        for name in &self.ports {
-                            ui.selectable_value(&mut self.selected, name.clone(), name);
-                        }
-                    });
-                if ui.button("Обновить").clicked() {
-                    self.refresh();
-                }
+                ui.horizontal(|ui| {
+                    ui.label("COM-порт");
+                    egui::ComboBox::from_id_salt("capture_port")
+                        .selected_text(&self.selected)
+                        .show_ui(ui, |ui| {
+                            for name in &self.ports {
+                                ui.selectable_value(&mut self.selected, name.clone(), name);
+                            }
+                        });
+                    if ui.button("Обновить").clicked() {
+                        self.refresh();
+                    }
+                });
             });
             let journal_path = ui
                 .add_enabled_ui(idle, |ui| self.journal.show(ui, frame))
                 .inner;
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        idle && self.program.is_some()
-                            && self.administrator
-                            && !self.selected.is_empty()
-                            && journal_path.is_ok(),
-                        egui::Button::new("Старт"),
+                let ready = idle
+                    && self.program.is_some()
+                    && self.administrator
+                    && !self.selected.is_empty()
+                    && journal_path.is_ok();
+                let start = if ready {
+                    egui::Button::new(
+                        egui::RichText::new("Старт")
+                            .strong()
+                            .color(theme::BACKGROUND),
                     )
-                    .clicked()
+                    .fill(theme::ACCENT)
+                } else {
+                    egui::Button::new("Старт")
+                };
+                if ui.add_enabled(ready, start).clicked()
                     && let Ok(path) = journal_path
                 {
                     self.start(path);
@@ -164,14 +183,18 @@ impl eframe::App for Monitor {
                     self.status = "Останавливаем захват…".into();
                 }
             });
-            ui.separator();
             ui.label(&self.status);
-            ui.separator();
-            if let Some(traffic) = &mut self.traffic {
-                traffic.show(ui);
-            } else {
-                ui.label("Запусти захват, чтобы увидеть TX/RX.");
-            }
+            egui::Frame::group(ui.style())
+                .fill(theme::TRAFFIC_BACKGROUND)
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    traffic::heading(ui);
+                    if let Some(traffic) = &mut self.traffic {
+                        traffic.show(ui);
+                    } else {
+                        ui.weak("Запустите захват, чтобы увидеть трафик.");
+                    }
+                });
         });
         if self.session.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
