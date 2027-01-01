@@ -1,18 +1,20 @@
 # USB COM Monitor
 
-Утилита для Windows x64 показывает TX/RX через USBPcap, пока штатный Manager работает с COM-портом. Проверенный адаптер первой версии — FTDI FT232R (`0403:6001`) со штатным ApmSensorManager. Для других Manager и USB-COM-адаптеров совместимость зависит от оборудования.
+USB COM Monitor displays USB serial traffic on Windows x64 while the device's control application continues to use the COM port. It captures traffic through USBPcap and shows TX and RX in hexadecimal. The tested setup uses an FTDI FT232R adapter (`0403:6001`) with ApmSensorManager. Compatibility with other control applications and USB serial adapters depends on the hardware.
 
-## Подготовка флешки
+## Prepare a USB flash drive
 
-Скачайте `usb-com-monitor-rs-windows-x64.zip` из раздела [Releases](https://github.com/Georgiy-smr/usb-com-monitor-rs/releases) и распакуйте на флешку. Оставьте `USBPcapSetup-1.5.4.0.exe` рядом с `usb-com-monitor-rs.exe`. Для установки с флешки интернет не нужен.
+Download `usb-com-monitor-rs-windows-x64.zip` from [Releases](https://github.com/Georgiy-smr/usb-com-monitor-rs/releases) and extract it to the flash drive. Keep `USBPcapSetup-1.5.4.0.exe` next to `usb-com-monitor-rs.exe`. You can install USBPcap from the drive without an internet connection.
 
-## Захват на устройстве
+## Capture traffic
 
-1. Дважды щёлкните `usb-com-monitor-rs.exe` на флешке и подтвердите запрос прав администратора от Windows. Откроется окно монитора. Если USBPcap найден, монитор покажет путь к `USBPcapCMD.exe`.
-2. Если драйвера ещё нет, в окне монитора нажмите «Установить 1.5.4.0» и пройдите установку USBPcap. По завершении монитор проверит установку снова. Если установщик попросит перезагрузить ПК, сделайте это перед захватом.
-3. Выберите COM-порт. Запись журнала включена при запуске. Введите имя файла, например `capture-01`. Монитор добавит `.jsonl` и сохранит журнал рядом с EXE. Чтобы сохранить его в другом месте, нажмите «Выбрать папку…». Если журнал не нужен, снимите галочку «Записывать журнал».
-4. Нажмите «Старт» и выполните нужное действие в штатном Manager. После появления TX/RX нажмите «Стоп». Дождитесь сообщения о завершении, прежде чем извлекать флешку.
+1. Double-click `usb-com-monitor-rs.exe` on the flash drive and approve the Windows administrator prompt. The monitor displays the path to `USBPcapCMD.exe` when it finds it.
+2. If the driver is missing, click **Install 1.5.4.0** (**Установить 1.5.4.0**) and complete the USBPcap setup. The monitor checks again when setup exits. If the installer asks you to restart Windows, do so before capturing traffic.
+3. Select the COM port. On `main`, logging is enabled by default. Enter a file name such as `capture-01` to save `capture-01.jsonl` next to the executable. Click **Choose folder…** (**Выбрать папку…**) to save it elsewhere. Clear **Record journal** (**Записывать журнал**) to capture without logging.
+4. Click **Start** (**Старт**) and perform the action you want to monitor in the device's control application. Once you have the TX and RX traffic you need, click **Stop** (**Стоп**) and wait for capture to finish before unplugging the flash drive.
 
-Для консольной диагностики используется `tools\usb-com-monitor-cli.exe`. Если USBPcap установлен в нестандартной папке, укажите путь из консоли администратора командой `tools\usb-com-monitor-cli.exe gui "D:\путь\USBPcapCMD.exe"`. Для запуска монитора Rust не нужен.
+In Preview 3, enable **Record journal** (**Записывать журнал**) and enter the full path to a new `.jsonl` file, such as `E:\capture-01.jsonl`.
 
-Исходный код и лицензии USBPcap доступны в файле `usbpcap-src-incl-pdb-1.5.4.0.7z` рядом с ZIP на странице релиза. [Оригинальный релиз USBPcap 1.5.4.0](https://github.com/desowin/usbpcap/releases/tag/1.5.4.0)
+Use `tools\usb-com-monitor-cli.exe` for command-line diagnostics. If USBPcap is installed in a custom location, run `tools\usb-com-monitor-cli.exe gui "D:\path\to\USBPcapCMD.exe"` from an administrator terminal. The prebuilt monitor runs without Rust installed.
+
+The USBPcap source code and licenses are available in `usbpcap-src-incl-pdb-1.5.4.0.7z` next to the ZIP on the release page. [Upstream USBPcap 1.5.4.0 release](https://github.com/desowin/usbpcap/releases/tag/1.5.4.0)
