@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-binutils
+      - name: Set up Rust
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          "$env:MSYS2_LOCATION\mingw64\bin" >> $env:GITHUB_PATH
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy
+      - name: Check formatting
+        run: cargo +stable-x86_64-pc-windows-gnu fmt --check
+      - name: Run Clippy
+        run: cargo +stable-x86_64-pc-windows-gnu clippy --locked --all-targets
+      - name: Run tests
+        run: cargo +stable-x86_64-pc-windows-gnu test --locked
+      - name: Build release executables
+        run: cargo +stable-x86_64-pc-windows-gnu build --locked --release
