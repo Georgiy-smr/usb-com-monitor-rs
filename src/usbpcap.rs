@@ -1,6 +1,34 @@
-use std::{ffi::OsStr, io, os::windows::process::CommandExt, process::Command};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    io,
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::Command,
+};
 
 use crate::{port::PortWatch, session::CREATE_NO_WINDOW};
+
+pub fn installed_program() -> Option<OsString> {
+    let roots = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(PathBuf::from);
+    find_program(roots).map(PathBuf::into_os_string)
+}
+
+fn find_program(roots: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    roots
+        .into_iter()
+        .filter(|root| root.is_absolute())
+        .flat_map(|root| {
+            [
+                root.join(r"USBPcap\USBPcapCMD.exe"),
+                root.join(r"Wireshark\extcap\USBPcapCMD.exe"),
+            ]
+        })
+        .find(|path| path.is_file())
+}
 
 pub fn locate_port(program: &OsStr, port: &OsStr) -> io::Result<(String, u16, PortWatch)> {
     let watch = PortWatch::new(port);
@@ -28,7 +56,7 @@ pub fn locate_port(program: &OsStr, port: &OsStr) -> io::Result<(String, u16, Po
     }
     if configs.is_empty() {
         return Err(io::Error::other(
-            "USBPcapCMD did not list any capture interfaces",
+            "USBPcapCMD found no capture interfaces. Check the USBPcap driver installation and restart Windows if the installer requested it.",
         ));
     }
     let (interface, address) = select(&port, &configs)?;
@@ -105,6 +133,25 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_both_installer_layouts_and_ignores_missing_files() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("usbpcap-discovery-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let result = (|| {
+            assert_eq!(find_program([root.clone()]), None);
+            for layout in [r"Wireshark\extcap", "USBPcap"] {
+                let directory = root.join(layout);
+                std::fs::create_dir_all(&directory)?;
+                let executable = directory.join("USBPcapCMD.exe");
+                std::fs::write(&executable, [])?;
+                assert_eq!(find_program([root.clone()]), Some(executable));
+            }
+            Ok(())
+        })();
+        let cleanup = std::fs::remove_dir_all(&root);
+        result.and(cleanup)
+    }
 
     const CONFIG: &str = concat!(
         "value {arg=99}{value=4}{display=[4] USB Serial Converter}{enabled=true}\n",

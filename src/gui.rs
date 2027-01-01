@@ -2,18 +2,23 @@ use std::{error::Error, ffi::OsString, time::Duration};
 
 use eframe::egui;
 
-use crate::{journal::Recording, port, session::CaptureSession};
+use crate::{
+    journal::Recording,
+    port,
+    session::{self, CaptureSession},
+};
 
 mod traffic;
 use traffic::Traffic;
 
-pub fn run(program: OsString) -> Result<(), Box<dyn Error>> {
+pub fn run(program: Option<OsString>) -> Result<(), Box<dyn Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([760.0, 490.0]),
         ..Default::default()
     };
     let mut app = Monitor {
         program,
+        administrator: session::is_administrator(),
         status: "Готов к запуску".into(),
         ..Default::default()
     };
@@ -24,7 +29,8 @@ pub fn run(program: OsString) -> Result<(), Box<dyn Error>> {
 
 #[derive(Default)]
 struct Monitor {
-    program: OsString,
+    program: Option<OsString>,
+    administrator: bool,
     ports: Vec<String>,
     selected: String,
     session: Option<CaptureSession>,
@@ -50,17 +56,15 @@ impl Monitor {
     }
 
     fn start(&mut self) {
+        let Some(program) = self.program.clone() else {
+            return;
+        };
         let (traffic, emit) = Traffic::new();
         let recording = self.record.then(|| Recording {
             path: self.journal_path.trim().trim_matches('"').into(),
             display_dropped: traffic.dropped.clone(),
         });
-        match CaptureSession::start_port(
-            self.program.clone(),
-            self.selected.clone(),
-            recording,
-            emit,
-        ) {
+        match CaptureSession::start_port(program, self.selected.clone(), recording, emit) {
             Ok(session) => {
                 self.session = Some(session);
                 self.status = "Сеанс запущен".into();
@@ -99,6 +103,14 @@ impl eframe::App for Monitor {
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             let idle = self.session.is_none();
+            if let Some(program) = &self.program {
+                ui.label(format!("USBPcapCMD: {}", program.to_string_lossy()));
+            } else {
+                ui.label("USBPcapCMD.exe не найден. Установите USBPcap или Wireshark с компонентом USBPcap и снова откройте монитор.");
+            }
+            if !self.administrator {
+                ui.label("Для захвата запустите монитор от имени администратора.");
+            }
             ui.add_enabled_ui(idle, |ui| {
                 egui::ComboBox::from_label("COM-порт")
                     .selected_text(&self.selected)
@@ -123,7 +135,11 @@ impl eframe::App for Monitor {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
-                        idle && !self.selected.is_empty() && path_ready,
+                        idle
+                            && self.program.is_some()
+                            && self.administrator
+                            && !self.selected.is_empty()
+                            && path_ready,
                         egui::Button::new("Старт"),
                     )
                     .clicked()

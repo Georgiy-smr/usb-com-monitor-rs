@@ -23,7 +23,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         #[cfg(windows)]
-        [mode, program] if mode == "gui" => gui::run(program.clone()),
+        [] => gui::run(usbpcap::installed_program()),
+        #[cfg(windows)]
+        [mode, program] if mode == "gui" => gui::run(Some(program.clone())),
         #[cfg(windows)]
         [mode, program, port] if mode == "live" => {
             let (interface, address, watch) = usbpcap::locate_port(program, port)?;
@@ -39,6 +41,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         _ => Err("Usage: usb-com-monitor-rs <capture.pcapng|-> <usb-bus> <usb-address>\n\
                   Use - to read a USBPcap .pcap stream from standard input.\n\
+                  Windows: usb-com-monitor-rs (open the window and find USBPcapCMD.exe)\n\
                   Windows: usb-com-monitor-rs gui <USBPcapCMD.exe>\n\
                   Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <COM-port> [journal.jsonl]\n\
                   Windows: usb-com-monitor-rs live <USBPcapCMD.exe> <USBPcap interface> <usb-bus> <usb-address>"
