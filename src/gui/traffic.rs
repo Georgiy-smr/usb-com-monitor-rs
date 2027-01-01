@@ -30,7 +30,7 @@ pub(super) fn heading(ui: &mut egui::Ui) {
 
 fn direction_arrow(ui: &mut egui::Ui, direction: &Direction) {
     let (shift, color, tooltip) = match direction {
-        Direction::Tx => (1.0, theme::ACCENT, "Передача от компьютера к устройству"),
+        Direction::Tx => (1.0, theme::SEND, "Передача от компьютера к устройству"),
         Direction::Rx => (-1.0, theme::RECEIVE, "Приём от устройства"),
     };
     let size = egui::vec2(22.0, ui.text_style_height(&egui::TextStyle::Monospace));

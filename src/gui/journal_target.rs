@@ -2,6 +2,8 @@ use std::{env, path::PathBuf};
 
 use eframe::egui;
 
+use super::theme;
+
 pub(super) struct JournalTarget {
     enabled: bool,
     folder: Option<PathBuf>,
@@ -33,7 +35,7 @@ impl JournalTarget {
                 ui.label("Имя файла");
                 ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("capture-01"));
             });
-            if ui.button("Выбрать папку…").clicked() {
+            if ui.add(theme::accent_button("Выбрать папку…")).clicked() {
                 let mut dialog = rfd::FileDialog::new()
                     .set_title("Папка для журнала")
                     .set_parent(frame);

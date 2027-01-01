@@ -127,7 +127,7 @@ impl eframe::App for Monitor {
             if let Some(program) = &self.program {
                 ui.weak(format!("USBPcapCMD: {}", program.to_string_lossy()));
             } else if let Some(setup) = &mut self.setup
-                && ui.button("Настроить USBPcap").clicked()
+                && ui.add(theme::accent_button("Настроить USBPcap")).clicked()
             {
                 setup.open = true;
             }
@@ -144,7 +144,10 @@ impl eframe::App for Monitor {
                                 ui.selectable_value(&mut self.selected, name.clone(), name);
                             }
                         });
-                    if ui.button("Обновить").clicked() {
+                    if ui
+                        .button(egui::RichText::new("Обновить").color(theme::RECEIVE))
+                        .clicked()
+                    {
                         self.refresh();
                     }
                 });
@@ -158,23 +161,18 @@ impl eframe::App for Monitor {
                     && self.administrator
                     && !self.selected.is_empty()
                     && journal_path.is_ok();
-                let start = if ready {
-                    egui::Button::new(
-                        egui::RichText::new("Старт")
-                            .strong()
-                            .color(theme::BACKGROUND),
-                    )
-                    .fill(theme::ACCENT)
-                } else {
-                    egui::Button::new("Старт")
-                };
-                if ui.add_enabled(ready, start).clicked()
+                if ui
+                    .add_enabled(ready, theme::accent_button("Старт"))
+                    .clicked()
                     && let Ok(path) = journal_path
                 {
                     self.start(path);
                 }
                 if ui
-                    .add_enabled(!idle && !self.stopping, egui::Button::new("Стоп"))
+                    .add_enabled(
+                        !idle && !self.stopping,
+                        egui::Button::new(egui::RichText::new("Стоп").color(theme::STOP)),
+                    )
                     .clicked()
                     && let Some(session) = &self.session
                 {
