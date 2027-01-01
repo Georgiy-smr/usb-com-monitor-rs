@@ -1,5 +1,6 @@
 use std::{
     collections::VecDeque,
+    fmt::Write as _,
     io,
     sync::{
         Arc,
@@ -10,10 +11,38 @@ use std::{
 
 use eframe::egui;
 
-use crate::capture::Event;
+use super::theme;
+use crate::capture::{Direction, Event};
 
 const QUEUE_LIMIT: usize = 256;
 const HISTORY_LIMIT: usize = 1024;
+
+pub(super) fn heading(ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        ui.heading("Трафик");
+        ui.add_space(10.0);
+        direction_arrow(ui, &Direction::Tx);
+        ui.weak("Передача");
+        direction_arrow(ui, &Direction::Rx);
+        ui.weak("Приём");
+    });
+}
+
+fn direction_arrow(ui: &mut egui::Ui, direction: &Direction) {
+    let (shift, color, tooltip) = match direction {
+        Direction::Tx => (1.0, theme::ACCENT, "Передача от компьютера к устройству"),
+        Direction::Rx => (-1.0, theme::RECEIVE, "Приём от устройства"),
+    };
+    let size = egui::vec2(22.0, ui.text_style_height(&egui::TextStyle::Monospace));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let vector = egui::vec2(15.0 * shift, 0.0);
+    ui.painter().arrow(
+        rect.center() - vector * 0.5,
+        vector,
+        egui::Stroke::new(1.8_f32, color),
+    );
+    response.on_hover_text(tooltip);
+}
 
 pub(super) struct Traffic {
     pending: Receiver<Event>,
@@ -54,19 +83,39 @@ impl Traffic {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui) {
         self.drain();
-        ui.label(format!(
+        ui.weak(format!(
             "В истории: {} / {HISTORY_LIMIT}    Пропущено при отображении: {}",
             self.history.len(),
             self.dropped.load(Ordering::Relaxed)
         ));
-        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let row_height = ui
+            .spacing()
+            .interact_size
+            .y
+            .max(ui.text_style_height(&egui::TextStyle::Monospace));
         egui::ScrollArea::both()
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show_rows(ui, row_height, self.history.len(), |ui, rows| {
                 for index in rows {
-                    let text = egui::RichText::new(self.history[index].to_string()).monospace();
-                    ui.add(egui::Label::new(text).extend());
+                    let event = &self.history[index];
+                    let mut bytes = String::with_capacity(event.bytes.len() * 3);
+                    for byte in &event.bytes {
+                        let _ = write!(bytes, "{byte:02X} ");
+                    }
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(row_height);
+                        direction_arrow(ui, &event.direction);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{:>11.3} ms",
+                                event.nanos as f64 / 1_000_000.0
+                            ))
+                            .monospace()
+                            .weak(),
+                        );
+                        ui.add(egui::Label::new(egui::RichText::new(bytes).monospace()).extend());
+                    });
                 }
             });
     }
@@ -75,7 +124,6 @@ impl Traffic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::Direction;
     use std::{thread, time::Duration};
 
     #[test]
