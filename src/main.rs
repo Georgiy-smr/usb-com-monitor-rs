@@ -23,7 +23,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         #[cfg(windows)]
-        [] => gui::run(usbpcap::installed_program()),
+        [] => gui::run(None),
         #[cfg(windows)]
         [mode, program] if mode == "gui" => gui::run(Some(program.clone())),
         #[cfg(windows)]
