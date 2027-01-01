@@ -1,4 +1,4 @@
-use std::{error::Error, ffi::OsString, time::Duration};
+use std::{error::Error, ffi::OsString, path::PathBuf, time::Duration};
 
 use eframe::egui;
 
@@ -8,8 +8,10 @@ use crate::{
     session::{self, CaptureSession},
 };
 
+mod journal_target;
 mod setup;
 mod traffic;
+use journal_target::JournalTarget;
 use setup::Setup;
 use traffic::Traffic;
 
@@ -41,8 +43,7 @@ struct Monitor {
     session: Option<CaptureSession>,
     stopping: bool,
     closing: bool,
-    record: bool,
-    journal_path: String,
+    journal: JournalTarget,
     status: String,
     traffic: Option<Traffic>,
 }
@@ -60,13 +61,13 @@ impl Monitor {
         }
     }
 
-    fn start(&mut self) {
+    fn start(&mut self, journal_path: Option<PathBuf>) {
         let Some(program) = self.program.clone() else {
             return;
         };
         let (traffic, emit) = Traffic::new();
-        let recording = self.record.then(|| Recording {
-            path: self.journal_path.trim().trim_matches('"').into(),
+        let recording = journal_path.map(|path| Recording {
+            path,
             display_dropped: traffic.dropped.clone(),
         });
         match CaptureSession::start_port(program, self.selected.clone(), recording, emit) {
@@ -81,7 +82,7 @@ impl Monitor {
 }
 
 impl eframe::App for Monitor {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(program) = self.setup.as_mut().and_then(|setup| setup.show(ctx)) {
             self.program = Some(program);
             self.setup = None;
@@ -135,28 +136,23 @@ impl eframe::App for Monitor {
                 if ui.button("Обновить").clicked() {
                     self.refresh();
                 }
-                ui.checkbox(&mut self.record, "Записывать журнал");
-                if self.record {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.journal_path)
-                            .hint_text("Путь к новому файлу .jsonl")
-                            .desired_width(f32::INFINITY),
-                    );
-                }
             });
-            let path_ready = !self.record || !self.journal_path.trim().is_empty();
+            let journal_path = ui
+                .add_enabled_ui(idle, |ui| self.journal.show(ui, frame))
+                .inner;
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
                         idle && self.program.is_some()
                             && self.administrator
                             && !self.selected.is_empty()
-                            && path_ready,
+                            && journal_path.is_ok(),
                         egui::Button::new("Старт"),
                     )
                     .clicked()
+                    && let Ok(path) = journal_path
                 {
-                    self.start();
+                    self.start(path);
                 }
                 if ui
                     .add_enabled(!idle && !self.stopping, egui::Button::new("Стоп"))
